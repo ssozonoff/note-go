@@ -75,10 +75,11 @@ func authorizationError(code, description string) error {
 }
 
 type AccessToken struct {
-	Host        string
-	Email       string
-	AccessToken string
-	ExpiresAt   time.Time
+	Host         string
+	Email        string
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    time.Time
 }
 
 // open opens the specified URL in the default browser of the user.
@@ -140,16 +141,26 @@ func signInCompleteURL(uiHost, result string) string {
 }
 
 func RevokeAccessToken(hub, token string) error {
+	return revokeToken(hub, token, "access_token")
+}
+
+// RevokeRefreshToken ends a CLI's ability to renew its OAuth grant.
+func RevokeRefreshToken(hub, token string) error {
+	return revokeToken(hub, token, "refresh_token")
+}
+
+func revokeToken(hub, token, tokenType string) error {
+	_, uiHost := loginHosts(hub)
 	form := url.Values{
 		"token":           {token},
-		"token_type_hint": {"access_token"},
+		"token_type_hint": {tokenType},
 		"client_id":       {"notehub_cli"},
 	}
 
 	req, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodPost,
-		fmt.Sprintf("https://%s/oauth2/revoke", hub),
+		fmt.Sprintf("https://%s/oauth2/revoke", uiHost),
 		strings.NewReader(form.Encode()),
 	)
 
@@ -159,7 +170,7 @@ func RevokeAccessToken(hub, token string) error {
 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return fmt.Errorf("making request: %w", err)
 	}
@@ -219,15 +230,31 @@ func initiateBrowserBasedLogin(notehubApiHost string, openBrowser func(string) e
 	signal.Notify(quit, os.Interrupt)
 	defer signal.Reset(os.Interrupt)
 
-	// Ensures exactly one OAuth callback is processed; spurious or duplicate
-	// requests to the callback server are answered benignly without touching
-	// the shared result or triggering shutdown.
-	var once sync.Once
+	// Complete exactly once, with one optional retry when an older client
+	// registration refuses offline_access. Unrelated callbacks cannot consume it.
+	var callbackMu sync.Mutex
+	var completed, retriedScope bool
 
 	router := http.NewServeMux()
 
 	// We'll fill this after we pick a port but declare it now so the handler can close over it.
 	chosenPort := 0
+	authorizeURL := func(scope string) string {
+		params := url.Values{
+			"client_id":             {clientId},
+			"code_challenge":        {codeChallenge},
+			"code_challenge_method": {"S256"},
+			"redirect_uri":          {fmt.Sprintf("http://localhost:%d", chosenPort)},
+			"response_type":         {"code"},
+			"scope":                 {scope},
+			"state":                 {state},
+		}
+		if options.SignInName != "" {
+			params.Set("signin_name", options.SignInName)
+		}
+		u := url.URL{Scheme: "https", Host: notehubUiHost, Path: "/oauth2/auth", RawQuery: params.Encode()}
+		return u.String()
+	}
 
 	// The browser will be redirected to this endpoint with an authorization code
 	// and then this endpoint will exchange that authorization code for an access token
@@ -251,17 +278,25 @@ func initiateBrowserBasedLogin(notehubApiHost string, openBrowser func(string) e
 			return
 		}
 
-		// Only a redirect whose state matches reaches here. Handle exactly one;
-		// answer any duplicate benignly so a second request cannot race the
-		// shared result or signal shutdown twice.
-		handled := false
-		once.Do(func() { handled = true })
-		if !handled {
+		// Only a redirect whose state matches reaches here. If refresh is not
+		// enabled for this client, continue in the same browser with the legacy
+		// scopes. Denial, network errors, and all other failures remain terminal.
+		callbackMu.Lock()
+		if completed {
+			callbackMu.Unlock()
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprint(w, "authentication already completed; you may close this window")
 			return
 		}
+		if action == callbackError && r.URL.Query().Get("error") == "invalid_scope" && !retriedScope {
+			retriedScope = true
+			callbackMu.Unlock()
+			http.Redirect(w, r, authorizeURL("openid email"), http.StatusSeeOther)
+			return
+		}
+		completed = true
+		callbackMu.Unlock()
 
 		// Every terminal callback, including denial and token-exchange failure,
 		// must release the caller waiting for the callback server to stop.
@@ -335,30 +370,9 @@ func initiateBrowserBasedLogin(notehubApiHost string, openBrowser func(string) e
 		}
 	}()
 
-	// Build the authorize URL using the chosen port
-	authorizeUrl := url.URL{
-		Scheme: "https",
-		Host:   notehubUiHost,
-		Path:   "/oauth2/auth",
-		RawQuery: url.Values{
-			"client_id":             {clientId},
-			"code_challenge":        {codeChallenge},
-			"code_challenge_method": {"S256"},
-			"redirect_uri":          {fmt.Sprintf("http://localhost:%d", chosenPort)},
-			"response_type":         {"code"},
-			"scope":                 {"openid email"},
-			"state":                 {state},
-		}.Encode(),
-	}
-	if options.SignInName != "" {
-		params := authorizeUrl.Query()
-		params.Set("signin_name", options.SignInName)
-		authorizeUrl.RawQuery = params.Encode()
-	}
-
 	// Open web browser to authorize
 	fmt.Fprint(os.Stderr, browserLoginMessage)
-	if err := openBrowser(authorizeUrl.String()); err != nil {
+	if err := openBrowser(authorizeURL("openid email offline_access")); err != nil {
 		fmt.Fprintf(os.Stderr, "error opening web browser: %v", err)
 	}
 

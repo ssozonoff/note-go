@@ -174,15 +174,20 @@ type Event struct {
 	NotehubRcvdNotes    uint32 `json:"hub_rcvd_notes,omitempty"`
 	NotehubSentNotes    uint32 `json:"hub_sent_notes,omitempty"`
 
+	// only populated for end-of-session events (_session.qo)
+	// this counts the raw bytes on the session's TCP/TLS connection, as measured by Notehub
+	NotehubWireRcvdBytes int64 `json:"hub_wire_rcvd_bytes,omitempty"`
+	NotehubWireSentBytes int64 `json:"hub_wire_sent_bytes,omitempty"`
+
 	// ONLY POPULATED for EventSessionEndNotecard because it comes from the notecard
 	NotecardRcvdBytes          uint32 `json:"card_rcvd_bytes,omitempty"`
 	NotecardSentBytes          uint32 `json:"card_sent_bytes,omitempty"`
-	NotecardRcvdBytesSecondary uint32 `json:"card_rcvd_bytes_secondary,omitempty"`
-	NotecardSentBytesSecondary uint32 `json:"card_sent_bytes_secondary,omitempty"`
 	NotecardTCPSessions        uint32 `json:"card_tcp_sessions,omitempty"`
 	NotecardTLSSessions        uint32 `json:"card_tls_sessions,omitempty"`
 	NotecardRcvdNotes          uint32 `json:"card_rcvd_notes,omitempty"`
 	NotecardSentNotes          uint32 `json:"card_sent_notes,omitempty"`
+	NotecardRcvdBytesSecondary uint32 `json:"card_rcvd_bytes_secondary,omitempty"`
+	NotecardSentBytesSecondary uint32 `json:"card_sent_bytes_secondary,omitempty"`
 }
 
 type EventRoutingStatus string

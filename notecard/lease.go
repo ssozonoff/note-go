@@ -150,7 +150,7 @@ func leaseTransaction(context *Context, portConfig int, noResponse bool, reqJSON
 // Lease trace open
 func leaseTraceOpen(context *Context) (err error) {
 
-	// Scope must be a specific device UID for trace
+	// Scope must be a specific DeviceUID for trace
 	if !strings.HasPrefix(context.port, "dev:") {
 		return fmt.Errorf("trace is only allowed when a deviceUID is specified")
 	}

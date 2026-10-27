@@ -28,6 +28,9 @@ func TestBrowserLoginDenialReturns(t *testing.T) {
 			if u.Query().Get("signin_name") != name {
 				t.Errorf("lost sign-in name: %s", u.Query().Get("signin_name"))
 			}
+			if u.Query().Get("scope") != "openid email offline_access" {
+				t.Error("browser login did not request a refresh token")
+			}
 			callback := u.Query().Get("redirect_uri")
 			// Don't follow the redirect to the (nonexistent) Notehub completion page.
 			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -120,7 +123,7 @@ func TestAuthorizationCodeExchange(t *testing.T) {
 					if r.Form.Get("redirect_uri") != redirect || r.Form.Get("code_verifier") != "private-verifier" || r.Form.Get("grant_type") != "authorization_code" {
 						t.Errorf("unexpected token request: %v", r.Form)
 					}
-					io.WriteString(w, `{"access_token":"issued-token","expires_in":3600}`)
+					io.WriteString(w, `{"access_token":"issued-token","refresh_token":"issued-refresh","expires_in":3600}`)
 				case "/userinfo":
 					if r.Header.Get("Authorization") != "Bearer issued-token" {
 						t.Error("missing issued token")
@@ -136,7 +139,7 @@ func TestAuthorizationCodeExchange(t *testing.T) {
 			defer func() { http.DefaultTransport = original }()
 			host := strings.TrimPrefix(server.URL, "https://")
 			token, err := exchangeAuthorizationCode(context.Background(), host, host, "notehub_cli", "code", "private-verifier", redirect)
-			if err != nil || token == nil || token.Email != "user@example.com" || token.AccessToken != "issued-token" {
+			if err != nil || token == nil || token.Email != "user@example.com" || token.AccessToken != "issued-token" || token.RefreshToken != "issued-refresh" {
 				t.Fatalf("exchange failed: %v, %v", token, err)
 			}
 		})

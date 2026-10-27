@@ -17,6 +17,16 @@ import (
 	"time"
 )
 
+// ErrPollingLoginUnavailable means the service cannot start a polling login for
+// this client. Interactive callers can use the registered localhost callback.
+// It is never returned for a failure after a polling login has started.
+var ErrPollingLoginUnavailable = errors.New("polling login is unavailable")
+
+// PollingLoginRegistrationErrorMessage is returned when a client's registration
+// does not support polling login. Preserve its exact text: older clients and
+// services use this message to identify when a localhost fallback is available.
+const PollingLoginRegistrationErrorMessage = "client must register the polling callback, authorization-code flow, and openid email scopes"
+
 type pollLoginResponse struct {
 	BrowserURL       string `json:"browser_url"`
 	PollToken        string `json:"poll_token"`
@@ -201,6 +211,10 @@ func requestPollLogin(ctx context.Context, client *http.Client, endpoint, creden
 		return result, err
 	}
 	defer resp.Body.Close()
+	starting := credential == "" && payload["mode"] == "start"
+	if starting && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+		return result, fmt.Errorf("%w (HTTP %d)", ErrPollingLoginUnavailable, resp.StatusCode)
+	}
 	if credential != "" && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500) {
 		delay := 5
 		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > delay {
@@ -218,6 +232,10 @@ func requestPollLogin(ctx context.Context, client *http.Client, endpoint, creden
 		return result, nil
 	}
 	if resp.StatusCode != http.StatusOK {
+		// Older services provide only this message, not a machine-readable code.
+		if starting && resp.StatusCode == http.StatusBadRequest && result.Message == PollingLoginRegistrationErrorMessage {
+			return result, fmt.Errorf("%w: %s", ErrPollingLoginUnavailable, result.Message)
+		}
 		return result, fmt.Errorf("polling login returned HTTP %d: %s", resp.StatusCode, result.Message)
 	}
 	return result, nil
@@ -242,6 +260,7 @@ func exchangeAuthorizationCode(ctx context.Context, apiHost, uiHost, clientID, c
 	defer resp.Body.Close()
 	var token struct {
 		AccessToken      string `json:"access_token"`
+		RefreshToken     string `json:"refresh_token"`
 		ExpiresIn        int64  `json:"expires_in"`
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
@@ -275,5 +294,5 @@ func exchangeAuthorizationCode(ctx context.Context, apiHost, uiHost, clientID, c
 	if info.StatusCode != http.StatusOK || identity.Email == "" {
 		return nil, fmt.Errorf("userinfo returned HTTP %d with no email", info.StatusCode)
 	}
-	return &AccessToken{Host: apiHost, Email: identity.Email, AccessToken: token.AccessToken, ExpiresAt: expiresAt}, nil
+	return &AccessToken{Host: apiHost, Email: identity.Email, AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, ExpiresAt: expiresAt}, nil
 }
